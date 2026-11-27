@@ -149,6 +149,7 @@ void register_commands() {
     registry->register_command({
         .id=9,
         .name="PING",
+        .arguments{},
         .handler=[](CommandContext& ctx, std::span<const Value> args) -> Value{
             return "PONG";
         }
@@ -156,6 +157,9 @@ void register_commands() {
     registry->register_command({
         .id=10,
         .name="EXISTS",
+        .arguments={
+            { ValueType::String , false} // limit
+        },
         .handler=[](CommandContext& ctx, std::span<const Value> args) -> Value{
             const auto& key = std::get<std::string>(args[0]);
             auto value = ctx.db.get(key);
@@ -168,6 +172,7 @@ void register_commands() {
     registry->register_command({
         .id=11,
         .name="DBSIZE",
+        .arguments{},
         .handler=[](CommandContext& ctx, std::span<const Value> args) -> Value{
             return ctx.db.get_accounted_memory();
         }
