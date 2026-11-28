@@ -41,6 +41,7 @@ public:
     );
 
     bool erase(const std::string& key);
+    std::pair<std::uint64_t, std::vector<std::string>> scan(std::uint64_t cursor, std::size_t count = 10) const;
     std::optional<int64_t> set_expiry(
         const std::string& key,
         int64_t expires_in_seconds
