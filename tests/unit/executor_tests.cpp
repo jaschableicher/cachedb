@@ -2,6 +2,10 @@
 #include "database/database.h"
 #include "commands/executor.h"
 #include "commands/command.h"
+#include "protocol/protocol.h"
+#include <iomanip>
+#include <set>
+#include <sstream>
 
 namespace {
 void ensure_commands_registered() {
@@ -23,6 +27,56 @@ TEST(ExecutorTest, SetThenGet) {
         std::get<std::string>(execute_command(db, Command{.name = "GET", .args = {std::string("language")}})),
         "cpp"
     );
+}
+
+TEST(ExecutorTest, ScanPaginatesAndRoundTripsQuotedKeys) {
+    ensure_commands_registered();
+    Database db;
+    const std::set<std::string> expected = {"plain", "two words", "quote\"slash\\", "line\nbreak", ""};
+    for (const auto& key : expected) db.set(key, int64_t{1});
+    std::set<std::string> found;
+    int64_t cursor = 0;
+    std::size_t pages = 0;
+    do {
+        const auto reply = execute_command(db, Command{.name = "SCAN", .args = {cursor, int64_t{100}}});
+        // Exercise the same response encoding/decoding used by TCP and the CLI.
+        const auto encoded = protocol::encode_value(reply);
+        const auto object = msgpack::unpack(encoded.data(), encoded.size());
+        std::istringstream page(std::get<std::string>(protocol::decode_value(object.get())));
+        ASSERT_TRUE(page >> cursor);
+        std::string key;
+        while (page >> std::quoted(key)) EXPECT_TRUE(found.insert(key).second);
+        ASSERT_LE(++pages, 82u);
+    } while (cursor != 0);
+    EXPECT_GT(pages, 1u);
+    EXPECT_EQ(found, expected);
+}
+
+TEST(ExecutorTest, ScanValidatesArgumentsAndDefaultsCount) {
+    ensure_commands_registered();
+    Database db;
+    EXPECT_EQ(std::get<std::string>(execute_command(db, Command{.name = "SCAN", .args = {int64_t{0}}})), "10");
+    for (const auto& args : std::vector<std::vector<Value>>{
+        {}, {int64_t{-1}}, {int64_t{0}, int64_t{0}},
+        {int64_t{0}, int64_t{1001}}, {std::string("bad")},
+        {int64_t{0}, int64_t{1}, int64_t{2}}}) {
+        const auto reply = execute_command(db, Command{.name = "SCAN", .args = args});
+        EXPECT_TRUE(std::get<std::string>(reply).starts_with("ERR"));
+    }
+    EXPECT_EQ(std::get<std::string>(execute_command(db, Command{.name = "SCAN", .args = {int64_t{999999}}})), "0");
+}
+
+TEST(ExecutorTest, ScanExcludesExpiredKeys) {
+    ensure_commands_registered();
+    Database db;
+    db.set("expired", int64_t{1});
+    db.set_expiry("expired", -1);
+    uint64_t cursor = 0;
+    do {
+        auto [next, keys] = db.scan(cursor, 1000);
+        EXPECT_TRUE(keys.empty());
+        cursor = next;
+    } while (cursor != 0);
 }
 
 TEST(ExecutorTest, ExpireAcceptsIntegerText) {
