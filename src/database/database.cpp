@@ -18,6 +18,17 @@ Database::~Database(){
 
 constexpr size_t overhead=sizeof(uint64_t)+sizeof(uint8_t);
 
+std::pair<std::uint64_t, std::vector<std::string>> Database::scan(std::uint64_t cursor, std::size_t count) const {
+    std::vector<std::string> keys;
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto next = cache_.scan(cursor, std::clamp<std::size_t>(count, 1, 1000),
+        [&](const std::string& key, const Val& value) {
+            if (!value.expiry || *value.expiry > now) keys.push_back(key);
+        });
+    return {next, std::move(keys)};
+}
+
 
 SetResult Database::set(std::string key, const Value& value) {
     //check memory first!

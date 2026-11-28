@@ -90,6 +90,19 @@ public:
         }
     }
     template <typename F>
+    std::uint64_t scan(std::uint64_t cursor, std::size_t count, F&& callback) const {
+        std::shared_lock table_lock(resize_mutex_);
+        if (cursor >= buckets_.size()) return 0;
+        const auto end = cursor + std::min<std::uint64_t>(count, buckets_.size() - cursor);
+        for (; cursor < end; ++cursor) {
+            const auto& bucket = buckets_[cursor];
+            std::shared_lock bucket_lock(bucket.mtx);
+            for (const auto& entry : bucket.list) callback(entry.key, entry.data);
+        }
+        return cursor == buckets_.size() ? 0 : cursor;
+    }
+
+    template <typename F>
     bool with_read(const std::string& key, F&& callback) const {
         std::shared_lock table_lock(resize_mutex_);
         const auto& bucket = buckets_[index(key, buckets_.size())];
