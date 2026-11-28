@@ -1,5 +1,7 @@
 #include "registry.h"
 #include "../database/database.h"
+#include <iomanip>
+#include <sstream>
 
 void register_commands() {
     Registry* registry = Registry::get_instance();
@@ -166,6 +168,27 @@ void register_commands() {
 
             if (!value) return false;
             return true;
+        }
+    });
+
+    registry->register_command({
+        .id=12,
+        .name="SCAN",
+        .arguments={
+            { ValueType::Int64, false },
+            { ValueType::Int64, true }
+        },
+        .handler=[](CommandContext& ctx, std::span<const Value> args) -> Value{
+            const auto cursor = std::get<int64_t>(args[0]);
+            const auto count = args.size() > 1 ? std::get<int64_t>(args[1]) : 10;
+            if (cursor < 0 || count < 1 || count > 1000) {
+                return "ERR: SCAN requires a nonnegative cursor and count between 1 and 1000";
+            }
+            const auto [next, keys] = ctx.db.scan(static_cast<uint64_t>(cursor), static_cast<size_t>(count));
+            std::ostringstream reply;
+            reply << next;
+            for (const auto& key : keys) reply << '\n' << std::quoted(key);
+            return reply.str();
         }
     });
 
