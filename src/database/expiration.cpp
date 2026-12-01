@@ -31,7 +31,7 @@ void Database::active_expiration_check(){
             const std::string key = item->key;
             expiration_heap_.pop();
 
-            cache_.erase(key);
+            erase_cached_entry(key);
             Command cmd={
                 "DEL",
                 {key}
@@ -85,7 +85,7 @@ bool Database::delete_if_expired(const Val* cache_val, const std::string& key){
     if(cache_val->expiry.has_value()){
         if(cache_val->expiry.value() <= std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()){
             //delete value 
-            cache_.erase(key);
+            erase_cached_entry(key);
             if (auto it = expiration_entries_.find(key); it != expiration_entries_.end()) {
                 expiration_heap_.remove(it->second);
                 expiration_entries_.erase(it);

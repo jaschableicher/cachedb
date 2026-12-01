@@ -1,6 +1,86 @@
 #include <gtest/gtest.h>
 #include "database/database.h"
 
+TEST(DatabaseTest, MemoryAccountingTracksPayloadsAndOverwrites) {
+    Database db;
+    ASSERT_EQ(db.set("key", std::string(1000, 'x')), SetResult::Success);
+    const auto initial = db.get_accounted_memory();
+    EXPECT_GE(initial, 1003u);
+    ASSERT_EQ(db.set("key", std::string(1000, 'x')), SetResult::Success);
+    EXPECT_EQ(db.get_accounted_memory(), initial);
+    ASSERT_EQ(db.set("key", Bytes(2000)), SetResult::Success);
+    EXPECT_EQ(db.get_accounted_memory(), initial + 1000);
+    ASSERT_EQ(db.set("key", int64_t{42}), SetResult::Success);
+    EXPECT_EQ(db.get_accounted_memory(), initial - 1000);
+    ASSERT_EQ(db.set("longer-key", int64_t{42}), SetResult::Success);
+    EXPECT_EQ(db.get_accounted_memory(), 2 * (initial - 1000) + 7);
+    EXPECT_TRUE(db.erase("key"));
+    EXPECT_TRUE(db.erase("longer-key"));
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+    EXPECT_FALSE(db.erase("missing"));
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+}
+
+TEST(DatabaseTest, MemoryLimitRejectionPreservesValueExpiryAndAccounting) {
+    Database db(1024);
+    ASSERT_EQ(db.set("key", std::string(100, 'x')), SetResult::Success);
+    ASSERT_EQ(db.set_expiry("key", 3600), 3600);
+    const auto initial = db.get_accounted_memory();
+    const auto expiry = db.get_expiry("key");
+    EXPECT_EQ(db.set("key", Bytes(1024)), SetResult::MemoryLimitExceeded);
+    EXPECT_EQ(db.set("other", Bytes(1024)), SetResult::MemoryLimitExceeded);
+    EXPECT_EQ(db.get_accounted_memory(), initial);
+    EXPECT_EQ(db.get_expiry("key"), expiry);
+    ASSERT_TRUE(db.get("key").has_value());
+    EXPECT_EQ(std::get<std::string>(*db.get("key")), std::string(100, 'x'));
+    EXPECT_FALSE(db.get("other").has_value());
+    // Replacement must reuse the old entry's budget, even at the exact limit.
+    Database full(initial);
+    ASSERT_EQ(full.set("key", std::string(100, 'x')), SetResult::Success);
+    EXPECT_EQ(full.set("key", std::string(10, 'z')), SetResult::Success);
+    EXPECT_EQ(full.get_accounted_memory(), initial - 90);
+}
+
+TEST(DatabaseTest, MemoryAccountingReclaimsExpiredEntries) {
+    Database db;
+    ASSERT_EQ(db.set("key", std::string(1000, 'x')), SetResult::Success);
+    ASSERT_EQ(db.set_expiry("key", 0), 0);
+    EXPECT_FALSE(db.get("key").has_value());
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+    EXPECT_FALSE(db.erase("key"));
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+}
+
+TEST(DatabaseTest, MemoryAccountingReclaimsBackgroundExpirationWithoutReads) {
+    Database db;
+    ASSERT_EQ(db.set("key", Bytes(1000)), SetResult::Success);
+    ASSERT_EQ(db.set_expiry("key", 0), 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (db.get_accounted_memory() != 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+}
+
+TEST(DatabaseTest, ConcurrentWritersRespectMemoryLimit) {
+    Database db(1024);
+    std::atomic<int> succeeded{0};
+    std::atomic<bool> start{false};
+    std::vector<std::thread> writers;
+    for (int i = 0; i < 8; ++i) {
+        writers.emplace_back([&, i] {
+            while (!start.load()) std::this_thread::yield();
+            if (db.set(std::to_string(i), Bytes(600)) == SetResult::Success) ++succeeded;
+        });
+    }
+    start = true;
+    for (auto& writer : writers) writer.join();
+    EXPECT_EQ(succeeded.load(), 1);
+    EXPECT_LE(db.get_accounted_memory(), 1024u);
+    for (int i = 0; i < 8; ++i) db.erase(std::to_string(i));
+    EXPECT_EQ(db.get_accounted_memory(), 0u);
+}
+
 TEST(DatabaseTest, RepeatedShutdownWithNoExpirations) {
     for (int i = 0; i < 1000; ++i) {
         Database db;

@@ -4,7 +4,7 @@
 | `GET` | `<key>` | Retrieves the value associated with the specified key. |
 | `PING` | — | Returns `PONG` to check server connectivity. |
 | `EXISTS` | `<key>` | Returns `true` if an unexpired key exists, otherwise `false`. |
-| `DBSIZE` | — | Returns accounted memory usage in bytes (not the number of keys). |
+| `DBSIZE` | — | Returns estimated entry storage plus key and string/binary payload bytes; excludes allocator, bucket, expiration-index, and server overhead. |
 | `LIST` | `[limit]` | Not implemented yet; use `SCAN` to list keys. |
 | `SCAN` | `<cursor> [count]` | Incrementally lists keys. Start with cursor `0`; repeat with the returned cursor until it is `0`. Count is a bucket-work hint (default 10, range 1–1000), not a key limit. |
 | `DEL` | `<key>` | Removes specified keys. |

@@ -1,8 +1,7 @@
 #include "database.h"
-# define MAX_MEMORY_ALLOWED 123455123//Test value
 
 
-Database::Database(): running_(true){
+Database::Database(size_t memory_limit): running_(true), memory_limit_(memory_limit){
     //start the expiration thread
     expiration_thread=std::thread(&Database::active_expiration_check,this);        
 };
@@ -16,7 +15,24 @@ Database::~Database(){
     expiration_thread.join();
 }
 
-constexpr size_t overhead=sizeof(uint64_t)+sizeof(uint8_t);
+size_t Database::entry_cost(const std::string& key, const Value& value) {
+    const size_t payload = std::visit([](const auto& data) -> size_t {
+        using T = std::decay_t<decltype(data)>;
+        if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, Bytes>) {
+            return data.size();
+        }
+        return 0;
+    }, value);
+    return sizeof(std::string) + sizeof(Val) + key.size() + payload;
+}
+
+bool Database::erase_cached_entry(const std::string& key) {
+    size_t cost = 0;
+    cache_.with_read(key, [&](const Val& entry) { cost = entry_cost(key, entry.data); });
+    if (!cache_.erase(key)) return false;
+    accounted_memory -= cost;
+    return true;
+}
 
 std::pair<std::uint64_t, std::vector<std::string>> Database::scan(std::uint64_t cursor, std::size_t count) const {
     std::vector<std::string> keys;
@@ -31,17 +47,20 @@ std::pair<std::uint64_t, std::vector<std::string>> Database::scan(std::uint64_t 
 
 
 SetResult Database::set(std::string key, const Value& value) {
-    //check memory first!
-    size_t estimated_cost = sizeof(value)+sizeof(key)+overhead;
-    
-    if(accounted_memory+estimated_cost>MAX_MEMORY_ALLOWED) return SetResult::MemoryLimitExceeded;
-    accounted_memory+=estimated_cost;
     std::scoped_lock lock(expiration_mutex_);
+    const size_t new_cost = entry_cost(key, value);
+    size_t old_cost = 0;
+    cache_.with_read(key, [&](const Val& entry) { old_cost = entry_cost(key, entry.data); });
+    const size_t remaining = accounted_memory.load() - old_cost;
+    if (new_cost > memory_limit_ || remaining > memory_limit_ - new_cost) {
+        return SetResult::MemoryLimitExceeded;
+    }
+    cache_.insert(key, Val{value, std::nullopt});
+    accounted_memory = remaining + new_cost;
     if (auto it = expiration_entries_.find(key); it != expiration_entries_.end()) {
         expiration_heap_.remove(it->second);
         expiration_entries_.erase(it);
     }
-    cache_.insert(key, Val{value, std::nullopt});
     return SetResult::Success;
 }
 
@@ -65,14 +84,9 @@ bool Database::erase(const std::string& key){
         expiration_heap_.remove(it->second);
         expiration_entries_.erase(it);
     }
-    std::optional<Value> val;
-    cache_.with_read(key, [&](const Val& entry) {
-        val = entry.data;
-    });
-    accounted_memory-=overhead+sizeof(val.has_value()?val.value():0);
-    return cache_.erase(key);
+    return erase_cached_entry(key);
 }
 
-const size_t Database::get_accounted_memory() const{
+size_t Database::get_accounted_memory() const{
     return accounted_memory;
 }
