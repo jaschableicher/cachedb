@@ -32,7 +32,7 @@ enum class SetResult {
 };
 class Database {
 public:
-    Database();
+    explicit Database(size_t memory_limit = 123455123);
     ~Database();
     SetResult set(std::string key, const Value& value);
 
@@ -47,7 +47,8 @@ public:
         int64_t expires_in_seconds
     );
     int64_t get_expiry(const std::string& key);
-    const size_t get_accounted_memory() const;
+    // Estimated entry storage plus key/string/binary bytes, not process RAM.
+    size_t get_accounted_memory() const;
 
     //Memory Dumps
     bool create_memory_snapshot(std::string& filename);
@@ -69,7 +70,11 @@ private:
     std::condition_variable expiration_condition_;
     
     std::atomic<size_t> accounted_memory=0;
+    const size_t memory_limit_;
 
+    static size_t entry_cost(const std::string& key, const Value& value);
+    // Caller holds expiration_mutex_, as for all cache mutations.
+    bool erase_cached_entry(const std::string& key);
     bool delete_if_expired(const Val* cache_value, const std::string& key);
     void active_expiration_check();
 
